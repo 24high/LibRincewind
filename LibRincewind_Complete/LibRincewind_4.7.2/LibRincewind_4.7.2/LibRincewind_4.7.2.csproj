@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <Compile Include="CRincewind.cs" />
+    <Compile Include="SecretMemory.cs" />
     <Compile Include="AssemblyInfo.cs" />
   </ItemGroup>
 

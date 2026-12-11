@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Self-contained test runner: a console program with its own small assertion helper, so it
+    needs no test framework package. Run it through Tests\run-tests.ps1, or start the .exe;
+    the exit code is the number of failed checks.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>LibRincewind.Tests</AssemblyName>
+    <RootNamespace>LibRincewind.Tests</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Numerics" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Xml" />
+    <Reference Include="System.Xml.Linq" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="Harness.cs" />
+    <Compile Include="CoreTests.cs" />
+    <Compile Include="HoneyTests.cs" />
+    <Compile Include="VaultTests.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\LibRincewind_4.7.2\LibRincewind_4.7.2\LibRincewind_4.7.2.csproj" />
+    <ProjectReference Include="..\..\LibRincewindPlugin_4.7.2\LibRincewindPlugin_4.7.2.csproj" />
+    <ProjectReference Include="..\..\LibRincewindHoney\LibRincewindHoney.csproj" />
+    <!-- The vault format and VaultCrypto live in the app (internal; see its InternalsVisibleTo). -->
+    <ProjectReference Include="..\..\Quantum Pass Password Manager\Quantum Pass Password Manager.csproj" />
+    <!-- Loaded by path at run time, like in the app. -->
+    <ProjectReference Include="..\..\LibRincewindRNG_HardwareRNG\LibRincewindRNG_HardwareRNG.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <OutputItemType>Content</OutputItemType>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </ProjectReference>
+    <ProjectReference Include="..\..\LibRincewindPlugin_ChaCha20_4.7.2\LibRincewindPlugin_ChaCha20_4.7.2.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <OutputItemType>Content</OutputItemType>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </ProjectReference>
+  </ItemGroup>
+
+</Project>

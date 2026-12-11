@@ -54,20 +54,39 @@ namespace LibRincewind_4._7._2
         /// <summary>
         /// Encrypts one stored password into a self-contained envelope. The envelope is
         /// the same length for every password, so it leaks nothing about how long the
-        /// password is.
+        /// password is. Password and keys stay in caller-wipeable buffers throughout.
         /// </summary>
+        public string Protect(char[] password, char[] key1, char[] key2)
+        {
+            if (password == null) throw new ArgumentNullException("password");
+            char[] seed = PasswordDte.Encode(password);
+            try { return core.encryptString(seed, key1, key2); }
+            finally { SecretMemory.Free(seed); }
+        }
+
+        /// <summary>
+        /// Decrypts an envelope into a pinned buffer the caller releases with
+        /// <see cref="SecretMemory.Free"/>. Like the rest of the library this never signals a
+        /// wrong key: a wrong key returns a different, plausible-looking password rather than
+        /// an error. The caller cannot tell the difference, and neither can an attacker
+        /// — that is the entire point.
+        /// </summary>
+        public char[] Reveal(string envelope, char[] key1, char[] key2)
+        {
+            if (envelope == null) throw new ArgumentNullException("envelope");
+            char[] seed = core.decryptChars(envelope, key1, key2);
+            try { return PasswordDte.Decode(seed); }
+            finally { SecretMemory.Free(seed); }
+        }
+
+        /// <summary>String form of <see cref="Protect(char[],char[],char[])"/>. Not for secrets.</summary>
         public string Protect(string password, string key1, string key2)
         {
             if (password == null) throw new ArgumentNullException("password");
             return core.encryptString(PasswordDte.Encode(password), key1, key2);
         }
 
-        /// <summary>
-        /// Decrypts an envelope. Like the rest of the library this never signals a wrong
-        /// key: a wrong key returns a different, plausible-looking password rather than
-        /// an error. The caller cannot tell the difference, and neither can an attacker
-        /// — that is the entire point.
-        /// </summary>
+        /// <summary>String form of <see cref="Reveal(string,char[],char[])"/>. Not for secrets.</summary>
         public string Reveal(string envelope, string key1, string key2)
         {
             if (envelope == null) throw new ArgumentNullException("envelope");

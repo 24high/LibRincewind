@@ -119,7 +119,11 @@ namespace LibRincewind_4._7._2
 
         // -------------------------------------------------------------- envelope --
 
-        private const string EnvelopeTag = "RW6";
+        // RW7 joins the two passwords with length prefixes before Argon2id. RW6 joined them
+        // with a 0x1F separator, which collides: ("a\u001Fb","c") and ("a","b\u001Fc") gave
+        // the same key. RW6 envelopes are still read; only RW7 is written.
+        private const string EnvelopeTag = "RW7";
+        private const string LegacyEnvelopeTag = "RW6";
         private const char EnvelopeSeparator = '.';   // not part of the Base64 alphabet
         private const int SaltSize = 32;
         private const int DefaultIvSize = 16;
@@ -194,9 +198,10 @@ namespace LibRincewind_4._7._2
         public static IRng Rng = null;
 
         /// <summary>
-        /// Per-character keystream digits of the last encrypt / decrypt, exposed for
-        /// the demo's diagnostics. Kept for API compatibility; these are static and
-        /// therefore not safe to read from another thread while a call is in flight.
+        /// Formerly the keystream digits of the last encrypt / decrypt, kept in a static field
+        /// for the demo's diagnostics. Keystream plus ciphertext is the plaintext, so leaving it
+        /// in memory for anyone to read defeated every effort to wipe the plaintext. The fields
+        /// stay for API compatibility and are no longer written.
         /// </summary>
         public static int[] rotations = new int[1];
         public static int[] rotationsDec = new int[1];
@@ -257,6 +262,15 @@ namespace LibRincewind_4._7._2
             return true;
         }
 
+        /// <summary>True if every character of <paramref name="s"/> is in the working alphabet.</summary>
+        public static bool IsSupported(char[] s)
+        {
+            if (s == null) return false;
+            for (int i = 0; i < s.Length; i++)
+                if (s[i] < AlphabetMin || s[i] > AlphabetMax) return false;
+            return true;
+        }
+
         /// <summary>
         /// Encrypts <paramref name="toEncrypt"/> into a ciphertext drawn from the same
         /// printable-ASCII alphabet and of the same length.
@@ -264,23 +278,35 @@ namespace LibRincewind_4._7._2
         /// <param name="salt1">Caller-supplied salt, or null to generate a fresh one.</param>
         /// <param name="salt2">Caller-supplied salt, or null to generate a fresh one.</param>
         /// <remarks>
-        /// The string overload cannot protect the password: .NET strings are immutable, the
-        /// GC does not zero what it collects, and a compaction may leave a copy behind. Use
-        /// the <see cref="char"/>[] overload where that matters — see <see cref="Wipe(char[])"/>.
+        /// NOT FOR SECRETS. The string overloads cannot protect anything: .NET strings are
+        /// immutable, the GC does not zero what it collects, and a compaction may leave a copy
+        /// behind. They remain for compatibility; use the char[] overloads, which never turn
+        /// plaintext or password into a String — see <see cref="SecretMemory"/>.
         /// </remarks>
         public CCryptData encryptCCD(string toEncrypt, string password1, string password2,
                                      byte[] salt1, byte[] salt2)
         {
-            char[] p1 = ToChars(password1), p2 = ToChars(password2);
-            try { return encryptCCD(toEncrypt, p1, p2, salt1, salt2); }
-            finally { Wipe(p1); Wipe(p2); }
+            char[] m = ToChars(toEncrypt), p1 = ToChars(password1), p2 = ToChars(password2);
+            try { return encryptCCD(m, p1, p2, salt1, salt2); }
+            finally { SecretMemory.Free(m); SecretMemory.Free(p1); SecretMemory.Free(p2); }
+        }
+
+        /// <summary>Compatibility overload: string plaintext, wipeable passwords. See the remarks above.</summary>
+        public CCryptData encryptCCD(string toEncrypt, char[] password1, char[] password2,
+                                     byte[] salt1, byte[] salt2)
+        {
+            if (toEncrypt == null) throw new ArgumentNullException("toEncrypt");
+            char[] m = ToChars(toEncrypt);
+            try { return encryptCCD(m, password1, password2, salt1, salt2); }
+            finally { SecretMemory.Free(m); }
         }
 
         /// <summary>
-        /// Same as the string overload, but takes the passwords as character arrays that the
-        /// caller can wipe. Nothing on this path turns them into a String.
+        /// Encrypts a plaintext held in a character buffer the caller wipes. Nothing on this
+        /// path turns the plaintext or the passwords into a String; every intermediate buffer
+        /// is pinned and zeroed (<see cref="SecretMemory"/>).
         /// </summary>
-        public CCryptData encryptCCD(string toEncrypt, char[] password1, char[] password2,
+        public CCryptData encryptCCD(char[] toEncrypt, char[] password1, char[] password2,
                                      byte[] salt1, byte[] salt2)
         {
             if (toEncrypt == null) throw new ArgumentNullException("toEncrypt");
@@ -296,41 +322,57 @@ namespace LibRincewind_4._7._2
 
             KdfCost cost = KdfCost.Current();
             int[] ks = DeriveDigits(password1, password2, salt1, salt2, iv, cost, toEncrypt.Length);
-
-            char[] outChars = new char[toEncrypt.Length];
-            for (int i = 0; i < toEncrypt.Length; i++)
+            try
             {
-                int p = toEncrypt[i] - AlphabetMin;
-                outChars[i] = (char)(AlphabetMin + (p + ks[i]) % AlphabetSize);
+                // The ciphertext is public; it may be a String.
+                char[] outChars = new char[toEncrypt.Length];
+                for (int i = 0; i < toEncrypt.Length; i++)
+                {
+                    int p = toEncrypt[i] - AlphabetMin;
+                    outChars[i] = (char)(AlphabetMin + (p + ks[i]) % AlphabetSize);
+                }
+
+                return new CCryptData
+                {
+                    CryptedData = new string(outChars),
+                    Key = "",              // no key material travels with the ciphertext, by design
+                    KdfParams = cost.ToString(),
+                    Salt = Convert.ToBase64String(salt1),
+                    Salt1 = Convert.ToBase64String(salt2),
+                    IV = iv
+                };
             }
-
-            rotations = ks.Length == 0 ? new int[1] : ks;
-
-            return new CCryptData
+            finally
             {
-                CryptedData = new string(outChars),
-                Key = "",              // no key material travels with the ciphertext, by design
-                KdfParams = cost.ToString(),
-                Salt = Convert.ToBase64String(salt1),
-                Salt1 = Convert.ToBase64String(salt2),
-                IV = iv
-            };
+                SecretMemory.Free(ks);   // keystream + ciphertext = plaintext
+            }
         }
 
         /// <summary>
         /// Decrypts a <see cref="CCryptData"/>. Never throws on a wrong password: it
         /// returns a plausible printable string of the correct length, which is the
-        /// whole point of the construction.
+        /// whole point of the construction. NOT FOR SECRETS — see <see cref="encryptCCD(string,string,string,byte[],byte[])"/>.
         /// </summary>
         public string decryptCCD(CCryptData cryptData, string password1, string password2)
         {
             char[] p1 = ToChars(password1), p2 = ToChars(password2);
             try { return decryptCCD(cryptData, p1, p2); }
-            finally { Wipe(p1); Wipe(p2); }
+            finally { SecretMemory.Free(p1); SecretMemory.Free(p2); }
         }
 
-        /// <summary>Wipeable-password overload of <see cref="decryptCCD(CCryptData,string,string)"/>.</summary>
+        /// <summary>Compatibility overload returning a String. Prefer <see cref="decryptCCDChars"/>.</summary>
         public string decryptCCD(CCryptData cryptData, char[] password1, char[] password2)
+        {
+            char[] m = decryptCCDChars(cryptData, password1, password2);
+            try { return new string(m); }
+            finally { SecretMemory.Free(m); }
+        }
+
+        /// <summary>
+        /// Decrypts into a pinned character buffer. The caller owns it and must release it
+        /// with <see cref="SecretMemory.Free"/>. Never throws on a wrong password.
+        /// </summary>
+        public char[] decryptCCDChars(CCryptData cryptData, char[] password1, char[] password2)
         {
             if (cryptData == null) throw new ArgumentNullException("cryptData");
 
@@ -343,33 +385,54 @@ namespace LibRincewind_4._7._2
             // never orphans data that was written under the old ones.
             KdfCost cost = KdfCost.Parse(cryptData.KdfParams);
             int[] ks = DeriveDigits(password1, password2, salt1, salt2, iv, cost, c.Length);
-
-            char[] outChars = new char[c.Length];
-            for (int i = 0; i < c.Length; i++)
+            char[] outChars = SecretMemory.Chars(c.Length);
+            try
             {
-                int v = c[i] - AlphabetMin;
-                if (v < 0 || v >= AlphabetSize)
-                    throw new FormatException("Ciphertext contains a character outside the alphabet.");
+                for (int i = 0; i < c.Length; i++)
+                {
+                    int v = c[i] - AlphabetMin;
+                    if (v < 0 || v >= AlphabetSize)
+                        throw new FormatException("Ciphertext contains a character outside the alphabet.");
 
-                // + AlphabetSize keeps the result non-negative; C# % follows the sign
-                // of the dividend, unlike the mathematical modulus we need here.
-                outChars[i] = (char)(AlphabetMin + (v - ks[i] + AlphabetSize) % AlphabetSize);
+                    // + AlphabetSize keeps the result non-negative; C# % follows the sign
+                    // of the dividend, unlike the mathematical modulus we need here.
+                    outChars[i] = (char)(AlphabetMin + (v - ks[i] + AlphabetSize) % AlphabetSize);
+                }
+                return outChars;
             }
-
-            rotationsDec = ks.Length == 0 ? new int[1] : ks;
-            return new string(outChars);
+            catch
+            {
+                SecretMemory.Free(outChars);
+                throw;
+            }
+            finally
+            {
+                SecretMemory.Free(ks);
+            }
         }
 
-        /// <summary>Encrypts to a self-contained textual envelope.</summary>
+        /// <summary>Encrypts to a self-contained textual envelope. NOT FOR SECRETS — compatibility only.</summary>
         public string encryptString(string toEncrypt, string password1, string password2)
         {
-            char[] p1 = ToChars(password1), p2 = ToChars(password2);
-            try { return encryptString(toEncrypt, p1, p2); }
-            finally { Wipe(p1); Wipe(p2); }
+            char[] m = ToChars(toEncrypt), p1 = ToChars(password1), p2 = ToChars(password2);
+            try { return encryptString(m, p1, p2); }
+            finally { SecretMemory.Free(m); SecretMemory.Free(p1); SecretMemory.Free(p2); }
         }
 
-        /// <summary>Wipeable-password overload of <see cref="encryptString(string,string,string)"/>.</summary>
+        /// <summary>Compatibility overload: string plaintext, wipeable passwords.</summary>
         public string encryptString(string toEncrypt, char[] password1, char[] password2)
+        {
+            if (toEncrypt == null) throw new ArgumentNullException("toEncrypt");
+            char[] m = ToChars(toEncrypt);
+            try { return encryptString(m, password1, password2); }
+            finally { SecretMemory.Free(m); }
+        }
+
+        /// <summary>
+        /// Encrypts a plaintext buffer to a self-contained textual envelope:
+        /// RW7.salt1.salt2.iv.kdfparams.ciphertext (the ciphertext is public).
+        /// </summary>
+        public string encryptString(char[] toEncrypt, char[] password1, char[] password2)
         {
             CCryptData d = encryptCCD(toEncrypt, password1, password2, null, null);
 
@@ -382,21 +445,32 @@ namespace LibRincewind_4._7._2
             return sb.ToString();
         }
 
-        /// <summary>Decrypts an envelope produced by <see cref="encryptString"/>.</summary>
+        /// <summary>Decrypts an envelope to a String. NOT FOR SECRETS — prefer <see cref="decryptChars"/>.</summary>
         public string decryptString(string envelope, string password1, string password2)
         {
             char[] p1 = ToChars(password1), p2 = ToChars(password2);
             try { return decryptString(envelope, p1, p2); }
-            finally { Wipe(p1); Wipe(p2); }
+            finally { SecretMemory.Free(p1); SecretMemory.Free(p2); }
         }
 
-        /// <summary>Wipeable-password overload of <see cref="decryptString(string,string,string)"/>.</summary>
+        /// <summary>Compatibility overload returning a String. Prefer <see cref="decryptChars"/>.</summary>
         public string decryptString(string envelope, char[] password1, char[] password2)
+        {
+            char[] m = decryptChars(envelope, password1, password2);
+            try { return new string(m); }
+            finally { SecretMemory.Free(m); }
+        }
+
+        /// <summary>
+        /// Decrypts an RW7 or RW6 envelope into a pinned character buffer, which the caller
+        /// releases with <see cref="SecretMemory.Free"/>. Never throws on a wrong password.
+        /// </summary>
+        public char[] decryptChars(string envelope, char[] password1, char[] password2)
         {
             if (envelope == null) throw new ArgumentNullException("envelope");
 
             string[] parts = envelope.Split(EnvelopeSeparator);
-            if (parts.Length != 6 || parts[0] != EnvelopeTag)
+            if (parts.Length != 6 || (parts[0] != EnvelopeTag && parts[0] != LegacyEnvelopeTag))
             {
                 if (parts.Length > 0 && parts[0] == "RW5")
                     throw new FormatException(
@@ -407,6 +481,12 @@ namespace LibRincewind_4._7._2
                 throw new FormatException("Not a LibRincewind " + EnvelopeTag + " envelope.");
             }
 
+            // The tag and the KdfParams must agree on how the two passwords are joined. A
+            // mismatch is a malformed record, the same under every key — not a key check.
+            bool lengthPrefixed = KdfCost.Parse(parts[4]).LengthPrefixed;
+            if (lengthPrefixed != (parts[0] == EnvelopeTag))
+                throw new FormatException("Envelope tag " + parts[0] + " does not match its KdfParams.");
+
             CCryptData d = new CCryptData
             {
                 Salt = parts[1],
@@ -416,12 +496,12 @@ namespace LibRincewind_4._7._2
                 CryptedData = Encoding.ASCII.GetString(Convert.FromBase64String(parts[5])),
                 Key = ""
             };
-            return decryptCCD(d, password1, password2);
+            return decryptCCDChars(d, password1, password2);
         }
 
         // ------------------------------------------------------------- keystream --
 
-        private static void RequireAlphabet(string s)
+        private static void RequireAlphabet(char[] s)
         {
             for (int i = 0; i < s.Length; i++)
             {
@@ -441,7 +521,8 @@ namespace LibRincewind_4._7._2
         /// Produces <paramref name="count"/> uniform digits in [0,95) from the passwords.
         ///
         /// Key schedule, in two levels:
-        ///   master  = Argon2id(pw1 | 0x1F | pw2, salt1 | salt2, m, t, p, 64 bytes)  [slow]
+        ///   master  = Argon2id(len|pw1|len|pw2, salt1 | salt2, m, t, p, 64 bytes)  [slow]
+        ///             (RW7; RW6 records joined pw1 | 0x1F | pw2, see ConcatPasswords)
         ///   Kcore   = HMAC-SHA256(master[0..32],  iv | "core")                      [fast]
         ///   Kplug   = HMAC-SHA256(master[32..64], iv | "plug")                      [fast]
         ///   Kfinal  = HMAC-SHA256(Kcore, pluginKeystream | "LibRincewind-v6")
@@ -463,6 +544,8 @@ namespace LibRincewind_4._7._2
         private int[] DeriveDigits(char[] password1, char[] password2,
                                    byte[] salt1, byte[] salt2, byte[] iv, KdfCost cost, int count)
         {
+            if (password1 == null) password1 = new char[0];
+            if (password2 == null) password2 = new char[0];
             byte[] master = GetMasterKey(password1, password2, salt1, salt2, cost);
 
             byte[] kCore, kPlug;
@@ -512,12 +595,13 @@ namespace LibRincewind_4._7._2
 
         /// <summary>
         /// AES-256-CTR keystream, rejection-sampled down to uniform digits in [0,95).
-        /// The key is unique per message (the IV is in the KDF salt), so the counter
-        /// may start at zero.
+        /// The key is unique per message — the fresh IV enters Kcore through the HMAC in
+        /// <see cref="SubKey"/>, not through the Argon2id salt — so the counter may start at
+        /// zero. The digits are a pinned buffer; the caller frees it.
         /// </summary>
         private static int[] SampleDigits(byte[] key, int count)
         {
-            int[] digits = new int[count];
+            int[] digits = SecretMemory.Ints(count);
             if (count == 0) return digits;
 
             using (var aes = Aes.Create())
@@ -573,12 +657,19 @@ namespace LibRincewind_4._7._2
             public int Iterations;
             public int Parallelism;
 
+            /// <summary>
+            /// True: the passwords are joined with length prefixes (RW7, ";pw=len"). False: with
+            /// the 0x1F separator of RW6 records, kept only so they stay readable.
+            /// </summary>
+            public bool LengthPrefixed;
+
             public static KdfCost Current()
             {
                 KdfCost c;
                 c.MemoryKiB = Argon2MemoryKiB;
                 c.Iterations = Argon2Iterations;
                 c.Parallelism = Argon2Parallelism;
+                c.LengthPrefixed = true;
                 c.Validate("configuration");
                 return c;
             }
@@ -587,7 +678,8 @@ namespace LibRincewind_4._7._2
             {
                 return "argon2id;m=" + MemoryKiB.ToString(CultureInfo.InvariantCulture) +
                        ";t=" + Iterations.ToString(CultureInfo.InvariantCulture) +
-                       ";p=" + Parallelism.ToString(CultureInfo.InvariantCulture);
+                       ";p=" + Parallelism.ToString(CultureInfo.InvariantCulture) +
+                       (LengthPrefixed ? ";pw=len" : "");
             }
 
             public static KdfCost Parse(string s)
@@ -598,13 +690,15 @@ namespace LibRincewind_4._7._2
                         "build cannot be read by the Argon2id build.");
 
                 string[] fields = s.Split(';');
-                if (fields.Length != 4 || fields[0] != "argon2id")
-                    throw new FormatException("Unsupported KdfParams '" + s + "'; expected argon2id;m=..;t=..;p=..");
+                if ((fields.Length != 4 && fields.Length != 5) || fields[0] != "argon2id" ||
+                    (fields.Length == 5 && fields[4] != "pw=len"))
+                    throw new FormatException("Unsupported KdfParams '" + s + "'; expected argon2id;m=..;t=..;p=..[;pw=len]");
 
                 KdfCost c;
                 c.MemoryKiB = Field(fields[1], "m=", s);
                 c.Iterations = Field(fields[2], "t=", s);
                 c.Parallelism = Field(fields[3], "p=", s);
+                c.LengthPrefixed = fields.Length == 5;
                 c.Validate("record");
                 return c;
             }
@@ -663,7 +757,7 @@ namespace LibRincewind_4._7._2
         private static byte[] GetMasterKey(char[] password1, char[] password2,
                                            byte[] salt1, byte[] salt2, KdfCost cost)
         {
-            byte[] pw = ConcatPasswords(password1, password2);
+            byte[] pw = ConcatPasswords(password1, password2, cost.LengthPrefixed);
             byte[] kdfSalt = Concat(salt1, salt2);
 
             if (kdfSalt.Length < 8)
@@ -674,16 +768,27 @@ namespace LibRincewind_4._7._2
             {
                 // The cost parameters are part of the cache key: the same password under
                 // different costs is a different master key.
-                using (var mac = new HMACSHA256(CacheTag))
-                    cacheKey = Convert.ToBase64String(
-                        mac.ComputeHash(Concat(pw, kdfSalt, Encoding.ASCII.GetBytes(cost.ToString()))));
+                byte[] keyed = SecretMemory.Bytes(pw.Length + kdfSalt.Length);
+                try
+                {
+                    Buffer.BlockCopy(pw, 0, keyed, 0, pw.Length);
+                    Buffer.BlockCopy(kdfSalt, 0, keyed, pw.Length, kdfSalt.Length);
+                    using (var mac = new HMACSHA256(CacheTag))
+                    {
+                        mac.TransformBlock(keyed, 0, keyed.Length, null, 0);
+                        byte[] tail = Encoding.ASCII.GetBytes(cost.ToString());
+                        mac.TransformFinalBlock(tail, 0, tail.Length);
+                        cacheKey = Convert.ToBase64String(mac.Hash);
+                    }
+                }
+                finally { SecretMemory.Free(keyed); }
 
                 lock (CacheLock)
                 {
                     byte[] hit;
                     if (MasterCache.TryGetValue(cacheKey, out hit))
                     {
-                        Wipe(pw);
+                        SecretMemory.Free(pw);
                         return (byte[])hit.Clone();
                     }
                 }
@@ -698,7 +803,7 @@ namespace LibRincewind_4._7._2
                 argon2.DegreeOfParallelism = cost.Parallelism;
                 master = argon2.GetBytes(64);
             }
-            Wipe(pw);
+            SecretMemory.Free(pw);
 
             if (cacheKey != null)
             {
@@ -741,45 +846,74 @@ namespace LibRincewind_4._7._2
             return b;
         }
 
-        private static byte[] ConcatPasswords(char[] p1, char[] p2)
+        /// <summary>
+        /// The Argon2id input for the two passwords, in a pinned buffer the caller frees.
+        ///
+        /// RW7 (lengthPrefixed): len(a) as 4 bytes big-endian | a | len(b) | b, with a and b the
+        /// UTF-8 encodings. Unambiguous for every pair of inputs.
+        ///
+        /// RW6 (legacy): a | 0x1F | b. The old comment claimed 0x1F cannot occur in UTF-8
+        /// text; it can (U+001F encodes as the byte 0x1F), so ("a\u001Fb","c") and
+        /// ("a","b\u001Fc") collided. Kept only to read RW6 records.
+        /// </summary>
+        private static byte[] ConcatPasswords(char[] p1, char[] p2, bool lengthPrefixed)
         {
-            // 0x1F (unit separator) cannot occur in UTF-8 text data, so ("ab","c") and
-            // ("a","bc") derive different keys instead of colliding.
-            //
-            // Encoding.GetBytes(char[]) produces exactly the bytes Encoding.GetBytes(string)
-            // would for the same characters, so records written through either overload stay
-            // mutually readable. The intermediate buffers are wiped; the old version left two
-            // copies of the password bytes on the heap per call.
             byte[] a = ToUtf8(p1);
             byte[] b = ToUtf8(p2);
             try
             {
-                byte[] r = new byte[a.Length + 1 + b.Length];
-                Buffer.BlockCopy(a, 0, r, 0, a.Length);
-                r[a.Length] = 0x1F;
-                Buffer.BlockCopy(b, 0, r, a.Length + 1, b.Length);
+                byte[] r;
+                if (lengthPrefixed)
+                {
+                    r = SecretMemory.Bytes(4 + a.Length + 4 + b.Length);
+                    WriteLength(r, 0, a.Length);
+                    Buffer.BlockCopy(a, 0, r, 4, a.Length);
+                    WriteLength(r, 4 + a.Length, b.Length);
+                    Buffer.BlockCopy(b, 0, r, 8 + a.Length, b.Length);
+                }
+                else
+                {
+                    r = SecretMemory.Bytes(a.Length + 1 + b.Length);
+                    Buffer.BlockCopy(a, 0, r, 0, a.Length);
+                    r[a.Length] = 0x1F;
+                    Buffer.BlockCopy(b, 0, r, a.Length + 1, b.Length);
+                }
                 return r;
             }
             finally
             {
-                Wipe(a);
-                Wipe(b);
+                SecretMemory.Free(a);
+                SecretMemory.Free(b);
             }
         }
 
+        private static void WriteLength(byte[] buffer, int offset, int length)
+        {
+            buffer[offset] = (byte)(length >> 24);
+            buffer[offset + 1] = (byte)(length >> 16);
+            buffer[offset + 2] = (byte)(length >> 8);
+            buffer[offset + 3] = (byte)length;
+        }
+
+        /// <summary>UTF-8 bytes of <paramref name="chars"/> in a pinned buffer, without an intermediate String.</summary>
         private static byte[] ToUtf8(char[] chars)
         {
-            if (chars == null || chars.Length == 0) return new byte[0];
-            return Encoding.UTF8.GetBytes(chars);
+            if (chars == null || chars.Length == 0) return SecretMemory.Bytes(0);
+            byte[] r = SecretMemory.Bytes(Encoding.UTF8.GetByteCount(chars, 0, chars.Length));
+            Encoding.UTF8.GetBytes(chars, 0, chars.Length, r, 0);
+            return r;
         }
 
         /// <summary>
-        /// Copies a password string into a wipeable array. The string itself cannot be
-        /// erased — this only keeps the library from adding further copies of its own.
+        /// Copies a string into a pinned buffer. The string itself cannot be erased — this only
+        /// keeps the library from adding further copies of its own.
         /// </summary>
         private static char[] ToChars(string s)
         {
-            return s == null ? new char[0] : s.ToCharArray();
+            if (s == null) return SecretMemory.Chars(0);
+            char[] r = SecretMemory.Chars(s.Length);
+            s.CopyTo(0, r, 0, s.Length);
+            return r;
         }
 
         private static byte[] Concat(params byte[][] parts)

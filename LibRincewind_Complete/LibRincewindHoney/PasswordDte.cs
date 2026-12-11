@@ -185,10 +185,13 @@ namespace LibRincewind_4._7._2
         }
 
         // ------------------------------------------------------------ seed buffers --
+        //
+        // Every buffer that holds a password, a seed or seed digits is pinned and wiped
+        // (SecretMemory): the seed IS the password, just encoded.
 
         private sealed class Writer
         {
-            private readonly int[] digits = new int[SeedLength];
+            private readonly int[] digits = SecretMemory.Ints(SeedLength);
             private int pos;
 
             internal bool Write(Table t, int index)
@@ -207,31 +210,42 @@ namespace LibRincewind_4._7._2
                 return true;
             }
 
-            /// <summary>Fills the unread tail with fresh random symbols and emits the seed.</summary>
-            internal string Finish()
+            /// <summary>Fills the unread tail with fresh random symbols and emits the seed (pinned).</summary>
+            internal char[] Finish()
             {
-                byte[] buf = new byte[1];
-                using (RandomNumberGenerator rng = RandomNumberGenerator.Create())
+                byte[] buf = SecretMemory.Bytes(1);
+                char[] c = SecretMemory.Chars(SeedLength);
+                try
                 {
-                    for (int i = pos; i < SeedLength; i++)
+                    using (RandomNumberGenerator rng = RandomNumberGenerator.Create())
                     {
-                        int v;
-                        do { rng.GetBytes(buf); v = buf[0]; } while (v >= 190);
-                        digits[i] = v % AlphabetSize;
+                        for (int i = pos; i < SeedLength; i++)
+                        {
+                            int v;
+                            do { rng.GetBytes(buf); v = buf[0]; } while (v >= 190);
+                            digits[i] = v % AlphabetSize;
+                        }
                     }
+                    for (int i = 0; i < SeedLength; i++) c[i] = (char)(AlphabetMin + digits[i]);
+                    return c;
                 }
-                char[] c = new char[SeedLength];
-                for (int i = 0; i < SeedLength; i++) c[i] = (char)(AlphabetMin + digits[i]);
-                return new string(c);
+                finally
+                {
+                    SecretMemory.Free(buf);
+                    SecretMemory.Free(digits);
+                }
             }
+
+            /// <summary>Discards a failed attempt.</summary>
+            internal void Release() { SecretMemory.Free(digits); }
         }
 
         private sealed class Reader
         {
-            private readonly string seed;
+            private readonly char[] seed;
             private int pos;
 
-            internal Reader(string seed) { this.seed = seed ?? ""; }
+            internal Reader(char[] seed) { this.seed = seed ?? new char[0]; }
 
             /// <summary>
             /// Reads one field. Missing or out-of-range symbols read as 0 rather than
@@ -258,17 +272,21 @@ namespace LibRincewind_4._7._2
         private static long RandomBelow(long exclusiveMax)
         {
             if (exclusiveMax <= 1) return 0;
-            byte[] buf = new byte[8];
-            using (RandomNumberGenerator rng = RandomNumberGenerator.Create())
+            byte[] buf = SecretMemory.Bytes(8);
+            try
             {
-                while (true)
+                using (RandomNumberGenerator rng = RandomNumberGenerator.Create())
                 {
-                    rng.GetBytes(buf);
-                    long v = BitConverter.ToInt64(buf, 0) & long.MaxValue;
-                    long limit = long.MaxValue - (long.MaxValue % exclusiveMax);
-                    if (v < limit) return v % exclusiveMax;
+                    while (true)
+                    {
+                        rng.GetBytes(buf);
+                        long v = BitConverter.ToInt64(buf, 0) & long.MaxValue;
+                        long limit = long.MaxValue - (long.MaxValue % exclusiveMax);
+                        if (v < limit) return v % exclusiveMax;
+                    }
                 }
             }
+            finally { SecretMemory.Free(buf); }
         }
 
         // ------------------------------------------------------------- the model ---
@@ -460,22 +478,65 @@ namespace LibRincewind_4._7._2
 
         // ---------------------------------------------------------------- encode ---
 
-        /// <summary>True if <see cref="Encode"/> can carry this password.</summary>
-        public static bool CanEncode(string password)
+        /// <summary>Word lookup without turning a password fragment into a String.</summary>
+        private static class Lookup
+        {
+            /// <summary>Indices into WordList, ordinal-sorted by word.</summary>
+            internal static readonly int[] Sorted;
+            internal static readonly int MaxWordLength;
+
+            static Lookup()
+            {
+                Sorted = new int[WordList.Length];
+                for (int i = 0; i < Sorted.Length; i++) Sorted[i] = i;
+                Array.Sort(Sorted, (x, y) => string.CompareOrdinal(WordList[x], WordList[y]));
+                foreach (string w in WordList) MaxWordLength = Math.Max(MaxWordLength, w.Length);
+            }
+
+            /// <summary>Index of the word equal to buffer[0..length), or -1.</summary>
+            internal static int Find(char[] buffer, int length)
+            {
+                int lo = 0, hi = Sorted.Length - 1;
+                while (lo <= hi)
+                {
+                    int mid = (lo + hi) / 2;
+                    int cmp = Compare(buffer, length, WordList[Sorted[mid]]);
+                    if (cmp == 0) return Sorted[mid];
+                    if (cmp < 0) hi = mid - 1; else lo = mid + 1;
+                }
+                return -1;
+            }
+
+            private static int Compare(char[] a, int length, string b)
+            {
+                int n = Math.Min(length, b.Length);
+                for (int i = 0; i < n; i++)
+                    if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+                return length.CompareTo(b.Length);
+            }
+        }
+
+        private static bool Printable(char c)
+        {
+            return c >= AlphabetMin && c <= AlphabetMin + AlphabetSize - 1;
+        }
+
+        /// <summary>True if <see cref="Encode(char[])"/> can carry this password.</summary>
+        public static bool CanEncode(char[] password)
         {
             if (password == null) return false;
             if (password.Length > MaxRawLength) return false;
             for (int i = 0; i < password.Length; i++)
-                if (password[i] < AlphabetMin || password[i] > AlphabetMin + AlphabetSize - 1)
-                    return false;
+                if (!Printable(password[i])) return false;
             return true;
         }
 
         /// <summary>
-        /// Encodes a password into a <see cref="SeedLength"/>-symbol seed over printable
-        /// ASCII. Encrypt the seed, not the password.
+        /// Encodes a password into a <see cref="SeedLength"/>-symbol seed over printable ASCII,
+        /// returned in a pinned buffer the caller releases with <see cref="SecretMemory.Free"/>.
+        /// Encrypt the seed, not the password. No String is created on this path.
         /// </summary>
-        public static string Encode(string password)
+        public static char[] Encode(char[] password)
         {
             if (password == null) throw new ArgumentNullException("password");
             if (password.Length > MaxRawLength)
@@ -483,25 +544,15 @@ namespace LibRincewind_4._7._2
                     "PasswordDte carries at most " + MaxRawLength + " characters; raise MaxRawLength " +
                     "and SeedLength together to extend it.");
             for (int i = 0; i < password.Length; i++)
-                if (password[i] < AlphabetMin || password[i] > AlphabetMin + AlphabetSize - 1)
+                if (!Printable(password[i]))
                     throw new ArgumentOutOfRangeException("password",
                         "PasswordDte handles printable ASCII (U+0020..U+007E) only; found U+" +
                         ((int)password[i]).ToString("X4") + " at index " + i + ".");
 
-            // Structured path, as written. Each attempt gets its own Writer: a failed
-            // attempt leaves its buffer partly filled, so buffers are never reused.
-            string seed = TryStructured(password, 0);
-            if (seed != null && string.Equals(Decode(seed), password, StringComparison.Ordinal))
-                return seed;
-
-            // Structured path, reading the password as a leetspeak spelling.
-            string plain = Unleet(password);
-            if (!string.Equals(plain, password, StringComparison.Ordinal))
-            {
-                seed = TryStructured(plain, 1);
-                if (seed != null && string.Equals(Decode(seed), password, StringComparison.Ordinal))
-                    return seed;
-            }
+            // Structured path, as written, then reading the password as leetspeak. Each
+            // attempt gets its own Writer; a failed attempt's buffer is wiped.
+            char[] seed = StructuredSeed(password);
+            if (seed != null) return seed;
 
             // Unstructured fallback: carries any printable password of any shape.
             Writer raw = new Writer();
@@ -509,54 +560,117 @@ namespace LibRincewind_4._7._2
             return raw.Finish();
         }
 
-        private static string TryStructured(string plain, int leet)
+        /// <summary>
+        /// True if <paramref name="password"/> fits one of the structured templates (dictionary
+        /// words, common digit groups, years, single symbols), as written or as leetspeak —
+        /// i.e. it has the shape of a human-chosen password.
+        /// </summary>
+        public static bool IsStructured(char[] password)
         {
-            Writer w = new Writer();
-            return TryEncodeStructured(plain, leet, w) ? w.Finish() : null;
-        }
-
-        private static bool TryEncodeStructured(string plain, int leet, Writer w)
-        {
-            List<char> kinds = new List<char>();
-            List<string> parts = new List<string>();
-            if (!Tokenise(plain, kinds, parts)) return false;
-
-            StringBuilder tb = new StringBuilder();
-            for (int i = 0; i < kinds.Count; i++) tb.Append(kinds[i]);
-            string template = tb.ToString();
-
-            int templateIndex = -1;
-            for (int i = 0; i < Templates.Length; i++)
-                if (string.Equals(Templates[i], template, StringComparison.Ordinal)) { templateIndex = i; break; }
-            if (templateIndex < 0) return false;
-
-            if (!w.Write(TemplateTable, templateIndex)) return false;
-            if (!w.Write(LeetTable, leet)) return false;
-
-            for (int i = 0; i < kinds.Count; i++)
-            {
-                if (kinds[i] == 'W') { if (!EncodeWord(parts[i], w)) return false; }
-                else if (kinds[i] == 'D') { if (!EncodeDigits(parts[i], w)) return false; }
-                else { if (!EncodeSymbol(parts[i], w)) return false; }
-            }
+            if (!CanEncode(password) || password.Length == 0) return false;
+            char[] seed = StructuredSeed(password);
+            if (seed == null) return false;
+            SecretMemory.Free(seed);
             return true;
         }
 
-        private static bool Tokenise(string s, List<char> kinds, List<string> parts)
+        /// <summary>A structured seed that decodes back to exactly <paramref name="password"/>, or null.</summary>
+        private static char[] StructuredSeed(char[] password)
         {
-            if (s.Length == 0) return false;
-            int i = 0;
+            if (password.Length == 0) return null;
+
+            char[] seed = TryStructured(password, 0);
+            if (seed != null && RoundTrips(seed, password)) return seed;
+            SecretMemory.Free(seed);
+
+            char[] plain = Unleet(password);
+            try
+            {
+                if (SecretMemory.Equal(plain, password)) return null;
+                seed = TryStructured(plain, 1);
+                if (seed != null && RoundTrips(seed, password)) return seed;
+                SecretMemory.Free(seed);
+                return null;
+            }
+            finally { SecretMemory.Free(plain); }
+        }
+
+        private static bool RoundTrips(char[] seed, char[] password)
+        {
+            char[] back = Decode(seed);
+            try { return SecretMemory.Equal(back, password); }
+            finally { SecretMemory.Free(back); }
+        }
+
+        private static char[] TryStructured(char[] plain, int leet)
+        {
+            Writer w = new Writer();
+            if (TryEncodeStructured(plain, leet, w)) return w.Finish();
+            w.Release();
+            return null;
+        }
+
+        private const int MaxTokens = 8;
+
+        private static bool TryEncodeStructured(char[] plain, int leet, Writer w)
+        {
+            // Token boundaries say something about the password too: pinned and wiped.
+            int[] starts = SecretMemory.Ints(MaxTokens), lengths = SecretMemory.Ints(MaxTokens);
+            char[] kinds = SecretMemory.Chars(MaxTokens);
+            try
+            {
+                int count = Tokenise(plain, kinds, starts, lengths);
+                if (count < 0) return false;
+
+                int templateIndex = -1;
+                for (int i = 0; i < Templates.Length && templateIndex < 0; i++)
+                {
+                    string t = Templates[i];
+                    if (t.Length != count) continue;
+                    bool same = true;
+                    for (int k = 0; k < count && same; k++) if (t[k] != kinds[k]) same = false;
+                    if (same) templateIndex = i;
+                }
+                if (templateIndex < 0) return false;
+
+                if (!w.Write(TemplateTable, templateIndex)) return false;
+                if (!w.Write(LeetTable, leet)) return false;
+
+                for (int i = 0; i < count; i++)
+                {
+                    bool ok;
+                    if (kinds[i] == 'W') ok = EncodeWord(plain, starts[i], lengths[i], w);
+                    else if (kinds[i] == 'D') ok = EncodeDigits(plain, starts[i], lengths[i], w);
+                    else ok = EncodeSymbol(plain, starts[i], lengths[i], w);
+                    if (!ok) return false;
+                }
+                return true;
+            }
+            finally
+            {
+                SecretMemory.Free(starts);
+                SecretMemory.Free(lengths);
+                SecretMemory.Free(kinds);
+            }
+        }
+
+        /// <summary>Splits into runs of one character class. Returns the run count, or -1 if there are too many.</summary>
+        private static int Tokenise(char[] s, char[] kinds, int[] starts, int[] lengths)
+        {
+            int count = 0, i = 0;
             while (i < s.Length)
             {
+                if (count == MaxTokens) return -1;
                 char kind = ClassOf(s[i]);
                 int j = i;
                 while (j < s.Length && ClassOf(s[j]) == kind) j++;
-                kinds.Add(kind);
-                parts.Add(s.Substring(i, j - i));
+                kinds[count] = kind;
+                starts[count] = i;
+                lengths[count] = j - i;
+                count++;
                 i = j;
-                if (kinds.Count > 8) return false;
             }
-            return true;
+            return count;
         }
 
         private static char ClassOf(char c)
@@ -566,58 +680,88 @@ namespace LibRincewind_4._7._2
             return 'S';
         }
 
-        private static bool EncodeWord(string part, Writer w)
+        private static bool IsUpper(char c) { return c >= 'A' && c <= 'Z'; }
+        private static bool IsLower(char c) { return c >= 'a' && c <= 'z'; }
+
+        private static bool EncodeWord(char[] s, int start, int length, Writer w)
         {
+            bool allLower = true, allUpper = true, restLower = true;
+            for (int i = 0; i < length; i++)
+            {
+                char c = s[start + i];
+                if (!IsLower(c)) allLower = false;
+                if (!IsUpper(c)) allUpper = false;
+                if (i > 0 && !IsLower(c)) restLower = false;
+            }
+
             int caps;
-            string lower = part.ToLowerInvariant();
-            if (string.Equals(part, lower, StringComparison.Ordinal)) caps = 0;
-            else if (char.IsUpper(part[0]) &&
-                     string.Equals(part.Substring(1), lower.Substring(1), StringComparison.Ordinal)) caps = 1;
-            else if (string.Equals(part, part.ToUpperInvariant(), StringComparison.Ordinal)) caps = 2;
+            if (allLower) caps = 0;
+            else if (IsUpper(s[start]) && restLower) caps = 1;
+            else if (allUpper) caps = 2;
             else return false;   // mixed case falls through to the unstructured path
 
-            int idx;
-            if (!WordIndex.TryGetValue(lower, out idx)) return false;
-
-            if (!w.Write(WordTable, idx)) return false;
-            return w.Write(CapsTable, caps);
+            char[] lower = SecretMemory.Chars(length);
+            try
+            {
+                for (int i = 0; i < length; i++)
+                {
+                    char c = s[start + i];
+                    lower[i] = IsUpper(c) ? (char)(c + 32) : c;
+                }
+                int idx = Lookup.Find(lower, length);
+                if (idx < 0) return false;
+                if (!w.Write(WordTable, idx)) return false;
+                return w.Write(CapsTable, caps);
+            }
+            finally { SecretMemory.Free(lower); }
         }
 
-        private static bool EncodeDigits(string part, Writer w)
+        private static bool SameAs(char[] s, int start, int length, string t)
+        {
+            if (t.Length != length) return false;
+            for (int i = 0; i < length; i++) if (s[start + i] != t[i]) return false;
+            return true;
+        }
+
+        private static bool EncodeDigits(char[] s, int start, int length, Writer w)
         {
             for (int i = 0; i < CommonDigits.Length; i++)
             {
-                if (string.Equals(CommonDigits[i], part, StringComparison.Ordinal))
+                if (SameAs(s, start, length, CommonDigits[i]))
                 {
                     if (!w.Write(DigitKindTable, 0)) return false;
                     return w.Write(CommonDigitTable, i);
                 }
             }
 
-            int year;
-            if (part.Length == 4 && int.TryParse(part, out year) && year >= YearMin && year <= YearMax)
+            if (length == 4)
             {
-                if (!w.Write(DigitKindTable, 1)) return false;
-                return w.Write(YearTable, year - YearMin);
+                int year = 0;
+                for (int i = 0; i < 4; i++) year = year * 10 + (s[start + i] - '0');
+                if (year >= YearMin && year <= YearMax)
+                {
+                    if (!w.Write(DigitKindTable, 1)) return false;
+                    return w.Write(YearTable, year - YearMin);
+                }
             }
 
-            if (part.Length < 1 || part.Length > GenericDigitLenWeights.Length) return false;
+            if (length < 1 || length > GenericDigitLenWeights.Length) return false;
             if (!w.Write(DigitKindTable, 2)) return false;
-            if (!w.Write(GenericLenTable, part.Length - 1)) return false;
-            for (int i = 0; i < part.Length; i++)
-                if (!w.Write(DigitTable, part[i] - '0')) return false;
+            if (!w.Write(GenericLenTable, length - 1)) return false;
+            for (int i = 0; i < length; i++)
+                if (!w.Write(DigitTable, s[start + i] - '0')) return false;
             return true;
         }
 
-        private static bool EncodeSymbol(string part, Writer w)
+        private static bool EncodeSymbol(char[] s, int start, int length, Writer w)
         {
-            if (part.Length != 1) return false;
+            if (length != 1) return false;
             for (int i = 0; i < Symbols.Length; i++)
-                if (Symbols[i][0] == part[0]) return w.Write(SymbolTable, i);
+                if (Symbols[i][0] == s[start]) return w.Write(SymbolTable, i);
             return false;
         }
 
-        private static void EncodeRaw(string password, Writer w)
+        private static void EncodeRaw(char[] password, Writer w)
         {
             w.Write(TemplateTable, RawTemplateIndex);
             w.Write(RawLenTable, password.Length);
@@ -628,11 +772,12 @@ namespace LibRincewind_4._7._2
         // ---------------------------------------------------------------- decode ---
 
         /// <summary>
-        /// Turns any seed into a password. Total by construction: every one of the
-        /// 95^<see cref="SeedLength"/> possible seeds — including the garbage a wrong
-        /// key produces — maps to a plausible password, and this method never throws.
+        /// Turns any seed into a password, in a pinned buffer the caller releases with
+        /// <see cref="SecretMemory.Free"/>. Total by construction: every one of the
+        /// 95^<see cref="SeedLength"/> possible seeds — including the garbage a wrong key
+        /// produces — maps to a plausible password, and this method never throws.
         /// </summary>
-        public static string Decode(string seed)
+        public static char[] Decode(char[] seed)
         {
             Reader r = new Reader(seed);
             int templateIndex = r.Read(TemplateTable);
@@ -641,82 +786,142 @@ namespace LibRincewind_4._7._2
             if (template == "R")
             {
                 int len = r.Read(RawLenTable);
-                StringBuilder raw = new StringBuilder(len);
+                char[] raw = SecretMemory.Chars(len);
                 for (int i = 0; i < len; i++)
-                    raw.Append((char)(AlphabetMin + r.Read(RawCharTable)));
-                return raw.ToString();
+                    raw[i] = (char)(AlphabetMin + r.Read(RawCharTable));
+                return raw;
             }
 
             int leet = r.Read(LeetTable);
 
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < template.Length; i++)
+            // Longest possible structured output: every part a longest word.
+            char[] buf = SecretMemory.Chars(template.Length * Math.Max(Lookup.MaxWordLength, 8));
+            try
             {
-                char kind = template[i];
-                if (kind == 'W') sb.Append(DecodeWord(r));
-                else if (kind == 'D') sb.Append(DecodeDigits(r));
-                else sb.Append(Symbols[r.Read(SymbolTable)]);
+                int n = 0;
+                for (int i = 0; i < template.Length; i++)
+                {
+                    char kind = template[i];
+                    if (kind == 'W') n = DecodeWord(r, buf, n);
+                    else if (kind == 'D') n = DecodeDigits(r, buf, n);
+                    else buf[n++] = Symbols[r.Read(SymbolTable)][0];
+                }
+                if (leet == 1) Leet(buf, n);
+                return SecretMemory.Copy(buf, 0, n);
             }
-
-            string outp = sb.ToString();
-            return leet == 1 ? Leet(outp) : outp;
+            finally { SecretMemory.Free(buf); }
         }
 
-        private static string DecodeWord(Reader r)
+        private static int DecodeWord(Reader r, char[] buf, int n)
         {
             string word = WordList[r.Read(WordTable)];
             int caps = r.Read(CapsTable);
-            if (caps == 1) return char.ToUpperInvariant(word[0]) + word.Substring(1);
-            if (caps == 2) return word.ToUpperInvariant();
-            return word;
+            for (int i = 0; i < word.Length; i++)
+            {
+                char c = word[i];
+                if (caps == 2 || (caps == 1 && i == 0)) c = (char)(c - 32);
+                buf[n++] = c;
+            }
+            return n;
         }
 
-        private static string DecodeDigits(Reader r)
+        private static int DecodeDigits(Reader r, char[] buf, int n)
         {
             int kind = r.Read(DigitKindTable);
-            if (kind == 0) return CommonDigits[r.Read(CommonDigitTable)];
-            if (kind == 1) return (YearMin + r.Read(YearTable)).ToString();
+            if (kind == 0)
+            {
+                string d = CommonDigits[r.Read(CommonDigitTable)];
+                for (int i = 0; i < d.Length; i++) buf[n++] = d[i];
+                return n;
+            }
+            if (kind == 1)
+            {
+                int year = YearMin + r.Read(YearTable);
+                for (int i = 3; i >= 0; i--) { buf[n + i] = (char)('0' + year % 10); year /= 10; }
+                return n + 4;
+            }
 
             int len = r.Read(GenericLenTable) + 1;
-            StringBuilder sb = new StringBuilder(len);
-            for (int i = 0; i < len; i++) sb.Append((char)('0' + r.Read(DigitTable)));
-            return sb.ToString();
+            for (int i = 0; i < len; i++) buf[n++] = (char)('0' + r.Read(DigitTable));
+            return n;
         }
 
         // ------------------------------------------------------------- leetspeak ---
 
-        private static string Leet(string s)
+        private static void Leet(char[] s, int length)
         {
-            StringBuilder sb = new StringBuilder(s.Length);
-            for (int i = 0; i < s.Length; i++)
+            for (int i = 0; i < length; i++)
             {
                 char c = s[i];
-                if (c == 'a') sb.Append('@');
-                else if (c == 'e') sb.Append('3');
-                else if (c == 'i') sb.Append('1');
-                else if (c == 'o') sb.Append('0');
-                else if (c == 's') sb.Append('$');
-                else if (c == 't') sb.Append('7');
-                else sb.Append(c);
+                if (c == 'a') s[i] = '@';
+                else if (c == 'e') s[i] = '3';
+                else if (c == 'i') s[i] = '1';
+                else if (c == 'o') s[i] = '0';
+                else if (c == 's') s[i] = '$';
+                else if (c == 't') s[i] = '7';
             }
-            return sb.ToString();
         }
 
-        private static string Unleet(string s)
+        private static char[] Unleet(char[] s)
         {
-            StringBuilder sb = new StringBuilder(s.Length);
+            char[] r = SecretMemory.Chars(s.Length);
             for (int i = 0; i < s.Length; i++)
             {
                 char c = s[i];
-                if (c == '@') sb.Append('a');
-                else if (c == '3') sb.Append('e');
-                else if (c == '1') sb.Append('i');
-                else if (c == '0') sb.Append('o');
-                else if (c == '$') sb.Append('s');
-                else if (c == '7') sb.Append('t');
-                else sb.Append(c);
+                if (c == '@') c = 'a';
+                else if (c == '3') c = 'e';
+                else if (c == '1') c = 'i';
+                else if (c == '0') c = 'o';
+                else if (c == '$') c = 's';
+                else if (c == '7') c = 't';
+                r[i] = c;
             }
-            return sb.ToString();
+            return r;
+        }
+
+        // ------------------------------------------------- String compatibility ---
+        //
+        // NOT FOR SECRETS. A String cannot be wiped. These exist for code that already holds
+        // the password as a String (and so has lost that battle anyway) and for tests.
+
+        /// <summary>String form of <see cref="CanEncode(char[])"/>.</summary>
+        public static bool CanEncode(string password)
+        {
+            if (password == null) return false;
+            char[] c = Pinned(password);
+            try { return CanEncode(c); } finally { SecretMemory.Free(c); }
+        }
+
+        /// <summary>String form of <see cref="Encode(char[])"/>. Not for secrets.</summary>
+        public static string Encode(string password)
+        {
+            if (password == null) throw new ArgumentNullException("password");
+            char[] c = Pinned(password), seed = null;
+            try { seed = Encode(c); return new string(seed); }
+            finally { SecretMemory.Free(c); SecretMemory.Free(seed); }
+        }
+
+        /// <summary>String form of <see cref="Decode(char[])"/>. Not for secrets.</summary>
+        public static string Decode(string seed)
+        {
+            char[] c = Pinned(seed ?? ""), p = null;
+            try { p = Decode(c); return new string(p); }
+            finally { SecretMemory.Free(c); SecretMemory.Free(p); }
+        }
+
+        /// <summary>String form of <see cref="IsStructured(char[])"/>.</summary>
+        public static bool IsStructured(string password)
+        {
+            if (password == null) return false;
+            char[] c = Pinned(password);
+            try { return IsStructured(c); } finally { SecretMemory.Free(c); }
+        }
+
+        private static char[] Pinned(string s)
+        {
+            char[] c = SecretMemory.Chars(s.Length);
+            s.CopyTo(0, c, 0, s.Length);
+            return c;
         }
     }
 }

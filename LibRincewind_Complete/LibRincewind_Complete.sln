@@ -21,6 +21,12 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LibRincewindRNG_HardwareRNG
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Quantum Pass Password Manager", "Quantum Pass Password Manager\Quantum Pass Password Manager.csproj", "{2FF4EA3F-D19D-4E5D-A229-013A8C0B49E1}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "LibRincewindHoney", "LibRincewindHoney\LibRincewindHoney.csproj", "{6B0F3C2E-4D8A-4E5B-9C21-7A3E5F1D2B44}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Tests", "Tests", "{EEDB8488-E3B5-4BA9-B323-43105E111845}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LibRincewind.Tests", "Tests\LibRincewind.Tests\LibRincewind.Tests.csproj", "{AEDDDCE1-F637-4F18-AB67-B3D16EDB4A91}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -101,11 +107,30 @@ Global
 		{2FF4EA3F-D19D-4E5D-A229-013A8C0B49E1}.Release|Any CPU.Build.0 = Release|Any CPU
 		{2FF4EA3F-D19D-4E5D-A229-013A8C0B49E1}.Release|x86.ActiveCfg = Release|x86
 		{2FF4EA3F-D19D-4E5D-A229-013A8C0B49E1}.Release|x86.Build.0 = Release|x86
+		{6B0F3C2E-4D8A-4E5B-9C21-7A3E5F1D2B44}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6B0F3C2E-4D8A-4E5B-9C21-7A3E5F1D2B44}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6B0F3C2E-4D8A-4E5B-9C21-7A3E5F1D2B44}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{6B0F3C2E-4D8A-4E5B-9C21-7A3E5F1D2B44}.Debug|x86.Build.0 = Debug|Any CPU
+		{6B0F3C2E-4D8A-4E5B-9C21-7A3E5F1D2B44}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6B0F3C2E-4D8A-4E5B-9C21-7A3E5F1D2B44}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6B0F3C2E-4D8A-4E5B-9C21-7A3E5F1D2B44}.Release|x86.ActiveCfg = Release|Any CPU
+		{6B0F3C2E-4D8A-4E5B-9C21-7A3E5F1D2B44}.Release|x86.Build.0 = Release|Any CPU
+		{AEDDDCE1-F637-4F18-AB67-B3D16EDB4A91}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{AEDDDCE1-F637-4F18-AB67-B3D16EDB4A91}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{AEDDDCE1-F637-4F18-AB67-B3D16EDB4A91}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{AEDDDCE1-F637-4F18-AB67-B3D16EDB4A91}.Debug|x86.Build.0 = Debug|Any CPU
+		{AEDDDCE1-F637-4F18-AB67-B3D16EDB4A91}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{AEDDDCE1-F637-4F18-AB67-B3D16EDB4A91}.Release|Any CPU.Build.0 = Release|Any CPU
+		{AEDDDCE1-F637-4F18-AB67-B3D16EDB4A91}.Release|x86.ActiveCfg = Release|Any CPU
+		{AEDDDCE1-F637-4F18-AB67-B3D16EDB4A91}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {9D03F80C-34EF-4D1B-92DD-93CAF0EA9D9E}
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{AEDDDCE1-F637-4F18-AB67-B3D16EDB4A91} = {EEDB8488-E3B5-4BA9-B323-43105E111845}
 	EndGlobalSection
 EndGlobal

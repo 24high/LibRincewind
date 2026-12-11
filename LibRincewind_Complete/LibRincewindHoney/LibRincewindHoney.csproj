@@ -9,10 +9,14 @@
   <ItemGroup>
     <Reference Include="System" />
     <Reference Include="System.Core" />
+    <Reference Include="System.Numerics" />
   </ItemGroup>
 
   <ItemGroup>
     <Compile Include="PasswordDte.cs" />
+    <Compile Include="UniformDte.cs" />
+    <Compile Include="ConditionedDte.cs" />
+    <Compile Include="SecretShape.cs" />
     <Compile Include="HoneyVault.cs" />
   </ItemGroup>
 

@@ -90,22 +90,44 @@ Symbole, 64-Zeichen-Passphrasen, 300 zufällige Hochentropie-Strings) durchlaufe
 
 ## Verwendung
 
+Passwörter gehen nur als `char[]` hinein und kommen nur als `char[]` heraus, nie als
+String: Ein String lässt sich nicht löschen. Die zurückgegebenen Puffer sind gepinnt;
+der Aufrufer gibt sie mit `SecretMemory.Free` frei, das sie auch nullt.
+
 ```csharp
 var vault = new HoneyVault();                       // AES-CTR + OS-CSPRNG
-string env = vault.Protect("dragon2011", k1, k2);
-string pw  = vault.Reveal(env, k1, k2);             // falscher Key -> plausibler Köder
+string env = vault.Protect(password, k1, k2);       // password, k1, k2: char[]
+char[] pw  = vault.Reveal(env, k1, k2);             // falscher Key -> plausibler Köder
+try { /* pw benutzen */ } finally { SecretMemory.Free(pw); }
 ```
 
 Oder direkt, wenn der Cipher schon woanders sitzt:
 
 ```csharp
-string envelope = rincewind.encryptString(PasswordDte.Encode(pw), k1, k2);
-string recovered = PasswordDte.Decode(rincewind.decryptString(envelope, k1, k2));
+char[] seed = PasswordDte.Encode(password);
+string envelope;
+try { envelope = rincewind.encryptString(seed, k1, k2); }   // Envelope: öffentlich
+finally { SecretMemory.Free(seed); }
+
+char[] inner = rincewind.decryptChars(envelope, k1, k2);
+char[] recovered;
+try { recovered = PasswordDte.Decode(inner); }
+finally { SecretMemory.Free(inner); }
 ```
+
+Die String-Overloads gibt es noch, für Tests; sie sind mit „NOT FOR SECRETS“ markiert.
+
+Für Zufalls-Secrets (Hex-Token, lange Zahlen) gibt es `UniformDte`, und
+`ConditionedDte` sorgt dafür, dass Köder auch öffentliche Metadaten wie Alphabet und
+Länge erfüllen. Wie Quantum Pass beides einsetzt, steht in `SICHERHEITSANALYSE.md`,
+Abschnitt 11. Tests: `Tests/run-tests.ps1`.
 
 ## Dateien
 
 | Datei | Inhalt |
 |---|---|
 | `PasswordDte.cs` | der DTE: Kodiertabellen, PCFG-Modell, `Encode` / `Decode` |
+| `UniformDte.cs` | DTE für Zufalls-Strings über 11 feste Alphabete, mit löschbarer Arithmetik |
+| `ConditionedDte.cs` | macht die Köder eines DTE konsistent mit öffentlichen Metadaten |
+| `SecretShape.cs` | Erkennung „zufällig / menschlich“, Version 1, Teil des Tresorformats |
 | `HoneyVault.cs` | Wrapper, der DTE und `CRincewind` verbindet |
